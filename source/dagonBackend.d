@@ -262,12 +262,20 @@ final class SacScene: Scene{
 			                                     ambientFactor: options.ambientFactor,
 			                                     enableFog: options.enableFog};
 			renderer.setupEnvironment(envOpt,state.current.map);
-			if(audio){
-				audio.setTileset(state.current.map.tileset);
-				if(audio.nextTheme==Theme.none) audio.switchTheme(Theme.normal); // (after the lobby music)
-			}
+			if(audio) audio.setTileset(state.current.map.tileset);
+			mapThemePending=true; // (the map music starts once the map is visible, see startMapTheme)
 		}
 		foreach(mod;activeMods) mod.stateChanged(this);
+	}
+
+	// the music of the map starts when the map is shown: once the game has started (not while the loading screen
+	// still holds the start because its sample is playing, or while waiting for the other players)
+	bool mapThemePending=false;
+	void startMapTheme(){
+		if(!mapThemePending||!state) return;
+		if(controller?!controller.hasStarted:loadingScreenVisible()) return;
+		mapThemePending=false;
+		if(audio&&audio.nextTheme==Theme.none) audio.switchTheme(Theme.normal); // (after the lobby music)
 	}
 
 	void setController(Controller!DagonBackend controller)in{
@@ -3437,6 +3445,7 @@ final class SacScene: Scene{
 		if(!captured) cameraControl(dt);
 		updateLoadingScreen();
 		updateLogicCallbacks();
+		startMapTheme();
 		if(state){
 			if(controller&&controller.hasStarted){
 				controller.run();
@@ -3785,7 +3794,8 @@ final class SacScene: Scene{
 	AudioBackend!DagonBackend audio;
 	void initializeAudio(){
 		audio=New!(AudioBackend!DagonBackend)(options.volume,options.musicVolume,options.soundVolume);
-		audio.switchTheme(Theme.normal);
+		// (no theme yet: the map music is started by startMapTheme once the map is visible; queued here, it would
+		// start as soon as setTileset loads it, i.e. while the loading screen is still shown)
 	}
 	~this(){
 		if(audio){
@@ -3958,6 +3968,9 @@ static:
 	alias ParticleTable=.ParticleTable;
 	alias ParticleInstanceFlags=.ParticleInstanceFlags;
 	alias WidgetInstanceBuffer=.WidgetInstanceBuffer;
+	alias PoseTable=.PoseTable;
+	alias BoneInstance=.BoneInstance;
+	alias BoneInstanceBuffer=.BoneInstanceBuffer;
 	alias BoneMesh=SacrificeBoneMesh;
 	alias TerrainMesh=.TerrainMesh;
 	alias MinimapMesh=.Mesh2D;
@@ -4138,6 +4151,43 @@ static:
 		if(auto geometry=cast(GeometryPassBackend)backend) geometry.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		else if(auto shadeless=cast(ShadelessBackend)backend) shadeless.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		buffer.draw(mesh);
+		material.unbind(rc);
+		rc.overrideMaterialBackend=previous;
+	}
+	// instanced creatures (renderer.d, CreatureRenderer)
+	bool supportsInstancedCreatures(SacObject!DagonBackend sobj){
+		if(!sobj.isSaxs||sobj.materials.length!=sobj.saxsi.meshes.length) return false;
+		foreach(mat;sobj.materials){
+			if(!mat) continue;
+			if(mat.backend !is scene.boneMaterialBackend && mat.backend !is scene.shadelessBoneMaterialBackend) return false;
+		}
+		foreach(mat;sobj.shadowMaterials){
+			if(!mat) continue;
+			if(mat.backend !is scene.shadowMap.bsb) return false;
+		}
+		return true;
+	}
+	PoseTable makePoseTable(float[] matrices,int numBones){ return New!PoseTable(scene.assetManager,matrices,numBones); }
+	BoneInstanceBuffer makeBoneInstanceBuffer(){ return New!BoneInstanceBuffer(scene.assetManager); }
+	void setBoneInstances(BoneInstanceBuffer buffer,BoneInstance[] instances){ buffer.set(instances); }
+	// draw the instances of buffer with a mesh and a material of the model (or its shadow material)
+	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,RenderContext rc){
+		GenericMaterialBackend backend;
+		if(material.backend is scene.boneMaterialBackend) backend=scene.instancedBoneMaterialBackend;
+		else if(material.backend is scene.shadelessBoneMaterialBackend) backend=scene.instancedShadelessBoneMaterialBackend;
+		else if(material.backend is scene.shadowMap.bsb) backend=scene.instancedBoneShadowBackend;
+		else return;
+		auto previous=rc.overrideMaterialBackend;
+		rc.overrideMaterialBackend=backend;
+		material.bind(rc);
+		if(auto b=cast(InstancedBoneBackend)backend) b.setPoseTable(poses);
+		else if(auto b=cast(InstancedShadelessBoneBackend)backend) b.setPoseTable(poses);
+		else if(auto b=cast(InstancedBoneShadowBackend)backend) b.setPoseTable(poses);
+		auto sacMesh=cast(SacrificeBoneMesh)mesh;
+		if(sacMesh&&SacrificeBoneMesh.hideSxmdSeams&&sacMesh.seamFaceCount) buffer.draw(mesh,sacMesh.seamFaceStart,sacMesh.seamFaceCount);
+		else buffer.draw(mesh);
+		poses.table.unbind(poseTableUnit);
+		glActiveTexture(GL_TEXTURE0);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;
 	}
